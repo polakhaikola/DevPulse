@@ -5,37 +5,55 @@ import { StatusCodes } from 'http-status-codes';
 import authRoutes from './modules/auth/auth.routes';
 import issueRoutes from './modules/issues/issues.routes';
 import { errorHandler } from './middleware/errorMiddleware';
-import { sendError } from './utils/response';
+import { sendError, sendSuccess } from './utils/response';
 
 dotenv.config();
 
 const app = express();
 
-// Enable Cross-Origin Resource Sharing
-app.use(cors());
+const allowedOrigins = process.env.ALLOWED_ORIGINS
+  ? process.env.ALLOWED_ORIGINS.split(',').map((origin) => origin.trim())
+  : ['http://localhost:3000', 'http://localhost:5000'];
 
-// Parse incoming JSON payloads
+app.use(
+  cors({
+    origin: (
+      origin: string | undefined,
+      callback: (err: Error | null, allow?: boolean) => void
+    ) => {
+      if (!origin) {
+        return callback(null, true);
+      }
+      if (
+        allowedOrigins.includes(origin) ||
+        process.env.NODE_ENV !== 'production'
+      ) {
+        return callback(null, true);
+      }
+      return callback(new Error('Not allowed by CORS'));
+    },
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    credentials: true,
+  })
+);
+
 app.use(express.json());
 
-// Health check endpoint
-app.get('/health', (req: Request, res: Response) => {
-  res.status(StatusCodes.OK).json({ status: 'OK', timestamp: new Date() });
-});
-
-// Register API Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/issues', issueRoutes);
 
-// Catch-all route for unmatched paths (404 Handler)
-app.use((req: Request, res: Response) => {
-  sendError(
-    res,
-    StatusCodes.NOT_FOUND,
-    `Cannot ${req.method} ${req.originalUrl}`
-  );
+app.get('/api/health', (req: Request, res: Response) => {
+  sendSuccess(res, StatusCodes.OK, 'DevPulse API is running', {
+    status: 'healthy',
+    timestamp: new Date().toISOString(),
+  });
 });
 
-// Global Centralized Error Handling Middleware
+app.use('*', (req: Request, res: Response) => {
+  sendError(res, StatusCodes.NOT_FOUND, `Route ${req.originalUrl} not found`);
+});
+
 app.use(errorHandler);
 
 export default app;

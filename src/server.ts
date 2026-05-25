@@ -1,34 +1,49 @@
 import app from './app';
-import pool from './config/db';
+import dotenv from 'dotenv';
+import pool, { testConnection } from './config/db';
+import { Server } from 'http';
 
-const PORT = process.env.PORT || 5000;
+dotenv.config();
 
-// Start the Express HTTP Server
-const server = app.listen(PORT, () => {
-  console.log(`[Server] Running on port ${PORT}`);
-});
+let server: Server | undefined;
 
-/**
- * Handle graceful shutdown of HTTP server and database connection pool.
- */
+if (process.env.NODE_ENV !== 'production' || !process.env.VERCEL) {
+  const PORT = process.env.PORT || 5000;
+  server = app.listen(PORT, () => {
+    void testConnection();
+    console.log(`🚀 Server running on port ${PORT}`);
+  });
+}
+
 const gracefulShutdown = (): void => {
+  if (!server) {
+    return;
+  }
+
   console.log('\n[Server] Graceful shutdown initiated...');
-  
+
   server.close(() => {
     console.log('[Server] HTTP server closed.');
-    
-    pool.end()
+
+    pool
+      .end()
       .then(() => {
         console.log('[Server] Database connection pool closed.');
         process.exit(0);
       })
       .catch((err: Error) => {
-        console.error('[Server] Error closing database connection pool:', err.message);
+        console.error(
+          '[Server] Error closing database connection pool:',
+          err.message
+        );
         process.exit(1);
       });
   });
 };
 
-// Listen for termination signals to perform graceful shutdown
-process.on('SIGTERM', gracefulShutdown);
-process.on('SIGINT', gracefulShutdown);
+if (server) {
+  process.on('SIGTERM', gracefulShutdown);
+  process.on('SIGINT', gracefulShutdown);
+}
+
+export default app;

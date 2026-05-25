@@ -1,5 +1,7 @@
 import { QueryResult } from 'pg';
 import pool from '../../config/db';
+import AppError from '../../utils/AppError';
+import { StatusCodes } from 'http-status-codes';
 
 export interface DBIssue {
   id: number;
@@ -12,13 +14,31 @@ export interface DBIssue {
   updated_at: Date;
 }
 
-export interface IssueWithReporter extends DBIssue {
+export type IssueDetail = Omit<DBIssue, 'reporter_id'> & {
   reporter: {
     id: number;
     name: string;
     role: string;
   };
-}
+};
+
+export type UpdateIssueFields = Partial<{
+  title: string;
+  description: string;
+  type: 'bug' | 'feature_request';
+  status: 'open' | 'in_progress' | 'resolved';
+}>;
+
+const mergeReporter = (
+  issue: DBIssue,
+  reporter: { id: number; name: string; role: string }
+): IssueDetail => {
+  const { reporter_id: _reporterId, ...issueWithoutReporterId } = issue;
+  return {
+    ...issueWithoutReporterId,
+    reporter,
+  };
+};
 
 /**
  * Creates a new issue in the database.
@@ -53,9 +73,10 @@ export const getAllIssues = async (
   sort?: string,
   type?: string,
   status?: string
-): Promise<IssueWithReporter[]> => {
+): Promise<IssueDetail[]> => {
   const values: string[] = [];
-  let queryText = 'SELECT id, title, description, type, status, reporter_id, created_at, updated_at FROM issues WHERE 1=1';
+  let queryText =
+    'SELECT id, title, description, type, status, reporter_id, created_at, updated_at FROM issues WHERE 1=1';
 
   if (type) {
     values.push(type);
@@ -80,13 +101,16 @@ export const getAllIssues = async (
     return [];
   }
 
-  // Batch query to resolve reporter data
-  const reporterIds = Array.from(new Set(issues.map((issue) => issue.reporter_id)));
+  const reporterIds = Array.from(
+    new Set(issues.map((issue) => issue.reporter_id))
+  );
 
   const usersQuery = 'SELECT id, name, role FROM users WHERE id = ANY($1)';
-  const usersResult: QueryResult<{ id: number; name: string; role: string }> = await pool.query(usersQuery, [reporterIds]);
+  const usersResult: QueryResult<{ id: number; name: string; role: string }> =
+    await pool.query(usersQuery, [reporterIds]);
 
-  const reporterMap: Record<number, { id: number; name: string; role: string }> = {};
+  const reporterMap: Record<number, { id: number; name: string; role: string }> =
+    {};
   for (const user of usersResult.rows) {
     reporterMap[user.id] = {
       id: user.id,
@@ -95,15 +119,81 @@ export const getAllIssues = async (
     };
   }
 
-  // Merge in application code
-  const issuesWithReporter: IssueWithReporter[] = issues.map((issue) => ({
-    ...issue,
-    reporter: reporterMap[issue.reporter_id] || {
-      id: issue.reporter_id,
-      name: 'Unknown',
-      role: 'contributor',
-    },
-  }));
+  return issues.map((issue) =>
+    mergeReporter(
+      issue,
+      reporterMap[issue.reporter_id] ?? {
+        id: issue.reporter_id,
+        name: 'Unknown',
+        role: 'contributor',
+      }
+    )
+  );
+};
 
-  return issuesWithReporter;
+/**
+ * Fetches a single issue by ID with reporter resolved via a separate query (no JOINs).
+ */
+export const getIssueById = async (id: number): Promise<IssueDetail> => {
+  const issueResult: QueryResult<DBIssue> = await pool.query(
+    'SELECT * FROM issues WHERE id = $1',
+    [id]
+  );
+
+  if (issueResult.rows.length === 0) {
+    throw new AppError('Issue not found', StatusCodes.NOT_FOUND);
+  }
+
+  const issue = issueResult.rows[0];
+
+  const userResult: QueryResult<{ id: number; name: string; role: string }> =
+    await pool.query('SELECT id, name, role FROM users WHERE id = $1', [
+      issue.reporter_id,
+    ]);
+
+  const reporter = userResult.rows[0] ?? {
+    id: issue.reporter_id,
+    name: 'Unknown',
+    role: 'contributor',
+  };
+
+  return mergeReporter(issue, reporter);
+};
+
+/**
+ * Partially updates an issue. Only provided fields are updated; updated_at is always refreshed.
+ */
+export const updateIssue = async (
+  id: number,
+  fields: UpdateIssueFields
+): Promise<DBIssue> => {
+  const keys = Object.keys(fields) as Array<keyof UpdateIssueFields>;
+
+  const setClauses = keys.map((key, index) => `${String(key)} = $${index + 1}`);
+  setClauses.push('updated_at = NOW()');
+
+  const fieldValues = keys.map((key) => {
+    const value = fields[key];
+    if (value === undefined) {
+      throw new Error('Update fields must not contain undefined values');
+    }
+    return value;
+  });
+  const values: (string | number)[] = [...fieldValues, id];
+
+  const queryText = `
+    UPDATE issues SET ${setClauses.join(', ')}
+    WHERE id = $${values.length}
+    RETURNING *
+  `;
+
+  const result: QueryResult<DBIssue> = await pool.query(queryText, values);
+  return result.rows[0];
+};
+
+/**
+ * Deletes an issue by ID.
+ */
+export const deleteIssue = async (id: number): Promise<void> => {
+  await pool.query('DELETE FROM issues WHERE id = $1', [id]);
 };

@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
-import { StatusCodes } from 'http-status-codes';
 import jwt from 'jsonwebtoken';
-import { sendError } from '../utils/response';
+import AppError from '../utils/AppError';
+import { StatusCodes } from 'http-status-codes';
 
 /**
  * Custom request interface extending Express Request to safely hold the decoded user payload.
@@ -26,7 +26,7 @@ export const authenticate = (
   const authHeader = req.headers.authorization;
 
   if (!authHeader) {
-    sendError(res, StatusCodes.UNAUTHORIZED, 'No token provided');
+    next(new AppError('No token provided', StatusCodes.UNAUTHORIZED));
     return;
   }
 
@@ -37,7 +37,10 @@ export const authenticate = (
 
   const jwtSecret = process.env.JWT_SECRET;
   if (!jwtSecret) {
-    throw new Error('JWT_SECRET is not configured in the environment variables.');
+    next(
+      new Error('JWT_SECRET is not configured in the environment variables.')
+    );
+    return;
   }
 
   try {
@@ -49,7 +52,7 @@ export const authenticate = (
     req.user = decoded;
     next();
   } catch (error) {
-    sendError(res, StatusCodes.UNAUTHORIZED, 'Invalid or expired token');
+    next(error);
   }
 };
 
@@ -63,10 +66,11 @@ export const requireMaintainer = (
   next: NextFunction
 ): void => {
   if (!req.user || req.user.role !== 'maintainer') {
-    sendError(
-      res,
-      StatusCodes.FORBIDDEN,
-      'Access denied. Maintainer role required'
+    next(
+      new AppError(
+        'Access denied. Maintainer role required',
+        StatusCodes.FORBIDDEN
+      )
     );
     return;
   }

@@ -12,16 +12,23 @@ if (!databaseUrl) {
 
 const pool = new Pool({
   connectionString: databaseUrl,
+  ssl:
+    process.env.NODE_ENV === 'production'
+      ? { rejectUnauthorized: false }
+      : false,
 });
 
-// Test connection on startup
-pool.connect()
-  .then((client) => {
-    console.log('Database connected successfully');
-    client.release();
-  })
-  .catch((err) => {
-    console.error('Database connection failed:', err.message);
-  });
+/**
+ * Tests database connectivity on startup. Logs result without crashing the server.
+ */
+export const testConnection = async (): Promise<void> => {
+  try {
+    await pool.query('SELECT NOW()');
+    console.log('✅ Database connected successfully');
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown error';
+    console.error(`❌ Database connection failed: ${message}`);
+  }
+};
 
 export default pool;

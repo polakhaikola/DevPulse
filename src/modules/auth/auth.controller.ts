@@ -1,133 +1,141 @@
-import { Request, Response, NextFunction } from 'express';
+import { Request, Response } from 'express';
 import { StatusCodes } from 'http-status-codes';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
 import * as authService from './auth.service';
 import { sendSuccess, sendError } from '../../utils/response';
+import {
+  validateRequired,
+  validateEmail,
+  validateMinLength,
+  validateMaxLength,
+  validateEnum,
+  collectErrors,
+} from '../../utils/validate';
+import { asyncHandler } from '../../utils/asyncHandler';
+import AppError from '../../utils/AppError';
+
+const ROLES = ['contributor', 'maintainer'] as const;
 
 /**
  * Handles user registration (signup).
  * POST /api/auth/signup
  */
-export const signup = async (
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> => {
-  try {
-    const { name, email, password } = req.body;
-    let { role } = req.body;
+export const signup = asyncHandler(async (req: Request, res: Response) => {
+  const { name, email, password, role: roleInput } = req.body as {
+    name?: string;
+    email?: string;
+    password?: string;
+    role?: string;
+  };
 
-    // 1. Validations: required fields
-    if (!name || !email || !password) {
-      sendError(
-        res,
-        StatusCodes.BAD_REQUEST,
-        'Name, email, and password are required'
-      );
-      return;
-    }
+  const validationErrors = collectErrors(
+    validateRequired(name, 'Name'),
+    typeof name === 'string'
+      ? validateMaxLength(name.trim(), 100, 'Name')
+      : null,
+    validateRequired(email, 'Email'),
+    typeof email === 'string' ? validateEmail(email.trim().toLowerCase()) : null,
+    validateRequired(password, 'Password'),
+    typeof password === 'string'
+      ? validateMinLength(password, 6, 'Password')
+      : null,
+    roleInput !== undefined && roleInput !== null && roleInput !== ''
+      ? validateEnum(String(roleInput), [...ROLES], 'Role')
+      : null
+  );
 
-    // 2. Validate and default role
-    if (!role) {
-      role = 'contributor';
-    }
-
-    if (role !== 'contributor' && role !== 'maintainer') {
-      sendError(
-        res,
-        StatusCodes.BAD_REQUEST,
-        "Role must be 'contributor' or 'maintainer'"
-      );
-      return;
-    }
-
-    // 3. Unique email validation
-    const existingUser = await authService.findUserByEmail(email);
-    if (existingUser) {
-      sendError(res, StatusCodes.BAD_REQUEST, 'Email already exists');
-      return;
-    }
-
-    // 4. Create user
-    const newUser = await authService.createUser(
-      name,
-      email,
-      password,
-      role as 'contributor' | 'maintainer'
-    );
-
-    // 5. Send success response
-    sendSuccess(
-      res,
-      StatusCodes.CREATED,
-      'User registered successfully',
-      newUser
-    );
-  } catch (error) {
-    next(error);
+  if (validationErrors.length > 0) {
+    sendError(res, StatusCodes.BAD_REQUEST, 'Validation failed', validationErrors);
+    return;
   }
-};
+
+  const trimmedName = (name as string).trim();
+  const normalizedEmail = (email as string).trim().toLowerCase();
+  const role =
+    roleInput === undefined || roleInput === null || roleInput === ''
+      ? 'contributor'
+      : (roleInput as 'contributor' | 'maintainer');
+
+  const existingUser = await authService.findUserByEmail(normalizedEmail);
+  if (existingUser) {
+    throw new AppError('Email already registered', StatusCodes.BAD_REQUEST);
+  }
+
+  const newUser = await authService.createUser(
+    trimmedName,
+    normalizedEmail,
+    password as string,
+    role
+  );
+
+  sendSuccess(
+    res,
+    StatusCodes.CREATED,
+    'User registered successfully',
+    newUser
+  );
+});
 
 /**
  * Handles user authentication (login).
  * POST /api/auth/login
  */
-export const login = async (
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> => {
-  try {
-    const { email, password } = req.body;
+export const login = asyncHandler(async (req: Request, res: Response) => {
+  const { email, password } = req.body as {
+    email?: string;
+    password?: string;
+  };
 
-    // 1. Validation: required fields
-    if (!email || !password) {
-      sendError(res, StatusCodes.BAD_REQUEST, 'Email and password are required');
-      return;
-    }
+  const validationErrors = collectErrors(
+    validateRequired(email, 'Email'),
+    typeof email === 'string' ? validateEmail(email.trim().toLowerCase()) : null,
+    validateRequired(password, 'Password')
+  );
 
-    // 2. Find user by email
-    const user = await authService.findUserByEmail(email);
-    if (!user) {
-      sendError(res, StatusCodes.UNAUTHORIZED, 'Invalid credentials');
-      return;
-    }
-
-    // 3. Validate password credentials
-    const isPasswordValid = await bcrypt.compare(password, user.password);
-    if (!isPasswordValid) {
-      sendError(res, StatusCodes.UNAUTHORIZED, 'Invalid credentials');
-      return;
-    }
-
-    // 4. Generate JWT
-    const jwtSecret = process.env.JWT_SECRET;
-    if (!jwtSecret) {
-      throw new Error('JWT_SECRET is not configured in the environment variables.');
-    }
-
-    const token = jwt.sign(
-      {
-        id: user.id,
-        name: user.name,
-        role: user.role,
-      },
-      jwtSecret,
-      {
-        expiresIn: '7d',
-      }
-    );
-
-    // 5. Construct safe user object to return (exclude password)
-    const { password: _, ...safeUser } = user;
-
-    // 6. Send response
-    sendSuccess(res, StatusCodes.OK, 'Login successful', {
-      token,
-      user: safeUser,
-    });
-  } catch (error) {
-    next(error);
+  if (validationErrors.length > 0) {
+    sendError(res, StatusCodes.BAD_REQUEST, 'Validation failed', validationErrors);
+    return;
   }
-};
+
+  const normalizedEmail = (email as string).trim().toLowerCase();
+
+  const user = await authService.findUserByEmail(normalizedEmail);
+  if (!user) {
+    sendError(res, StatusCodes.UNAUTHORIZED, 'Invalid credentials');
+    return;
+  }
+
+  const isPasswordValid = await bcrypt.compare(
+    password as string,
+    user.password
+  );
+  if (!isPasswordValid) {
+    sendError(res, StatusCodes.UNAUTHORIZED, 'Invalid credentials');
+    return;
+  }
+
+  const jwtSecret = process.env.JWT_SECRET;
+  if (!jwtSecret) {
+    throw new Error('JWT_SECRET is not configured in the environment variables.');
+  }
+
+  const token = jwt.sign(
+    {
+      id: user.id,
+      name: user.name,
+      role: user.role,
+    },
+    jwtSecret,
+    {
+      expiresIn: '7d',
+    }
+  );
+
+  const { password: _password, ...safeUser } = user;
+
+  sendSuccess(res, StatusCodes.OK, 'Login successful', {
+    token,
+    user: safeUser,
+  });
+});
